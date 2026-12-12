@@ -82,6 +82,8 @@ export interface Status {
   formatVersion: string
   dirty: boolean
   clipboardWorks: boolean
+  /** Why the vault locked, when it was not the user or the idle timer. */
+  lockReason?: 'keyFileRemoved'
 }
 
 export interface Recent {
@@ -97,6 +99,7 @@ export interface Settings {
   idleLockSeconds: number
   clipboardSeconds: number
   showPasswordStrength: boolean
+  lockOnKeyFileRemoval: boolean
   recent: Recent[]
 }
 

@@ -30,12 +30,22 @@ type Credentials struct {
 	KeyFile  string
 }
 
+// build reads the key file itself rather than handing gokeepasslib the
+// path: gokeepasslib's ParseKeyFile never closes the file, and on Windows that
+// open handle stops the key file being deleted and its USB drive ejected.
 func (c Credentials) build() (*gokeepasslib.DBCredentials, error) {
+	var keyData []byte
+	if c.KeyFile != "" {
+		var err error
+		if keyData, err = os.ReadFile(c.KeyFile); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case c.Password != "" && c.KeyFile != "":
-		return gokeepasslib.NewPasswordAndKeyCredentials(c.Password, c.KeyFile)
+		return gokeepasslib.NewPasswordAndKeyDataCredentials(c.Password, keyData)
 	case c.KeyFile != "":
-		return gokeepasslib.NewKeyCredentials(c.KeyFile)
+		return gokeepasslib.NewKeyDataCredentials(keyData)
 	case c.Password != "":
 		return gokeepasslib.NewPasswordCredentials(c.Password), nil
 	default:

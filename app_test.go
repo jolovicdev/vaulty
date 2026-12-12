@@ -553,3 +553,237 @@ func TestTOTPQRExportAndImportRoundTrip(t *testing.T) {
 		t.Errorf("DecodeQRBytes = %q, %v, want %q", gotBytes, err, wantURI)
 	}
 }
+
+// copyKeyFile puts a copy of the fixture key file in a temp dir of its own,
+// standing in for a USB drive the test can pull by deleting the file.
+func copyKeyFile(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("internal", "vault", "testdata", "key.keyx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "key.keyx")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// newKeyFileApp returns an App that checks its key file every few
+// milliseconds, so a test does not wait out the real one second interval.
+func newKeyFileApp(t *testing.T) *App {
+	t.Helper()
+	a := newTestApp(t, 300)
+	a.keyPoll = 5 * time.Millisecond
+	t.Cleanup(a.Lock)
+	return a
+}
+
+// createWithKeyFile makes and opens a vault that needs keyFile as well as a
+// password, and returns its path.
+func createWithKeyFile(t *testing.T, a *App, keyFile string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "keyed.kdbx")
+	if _, err := a.CreateVault(path, "master", keyFile); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// waitForLock polls Status until the vault locks or the deadline passes, and
+// reports whether it locked.
+func waitForLock(a *App, within time.Duration) bool {
+	deadline := time.Now().Add(within)
+	for time.Now().Before(deadline) {
+		if !a.Status().Unlocked {
+			return true
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return !a.Status().Unlocked
+}
+
+func TestRemovingTheKeyFileLocksTheVault(t *testing.T) {
+	a := newKeyFileApp(t)
+	keyFile := copyKeyFile(t)
+	createWithKeyFile(t, a, keyFile)
+
+	if err := os.Remove(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForLock(a, 2*time.Second) {
+		t.Fatal("the vault stayed unlocked after its key file was removed")
+	}
+	if got := a.Status().LockReason; got != lockReasonKeyFile {
+		t.Errorf("LockReason = %q, want %q", got, lockReasonKeyFile)
+	}
+	if _, err := a.List(vault.ListOptions{}); err == nil {
+		t.Error("List succeeded after the key file lock")
+	}
+}
+
+func TestKeyFileRemovalIsIgnoredWhenTurnedOff(t *testing.T) {
+	a := newKeyFileApp(t)
+	prefs := a.LoadSettings()
+	prefs.LockOnKeyFileRemoval = false
+	if err := a.SaveSettings(prefs); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := copyKeyFile(t)
+	createWithKeyFile(t, a, keyFile)
+
+	if err := os.Remove(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	if waitForLock(a, 100*time.Millisecond) {
+		t.Fatal("the vault locked with the setting turned off")
+	}
+
+	// Turning the setting on applies to the vault already open.
+	prefs.LockOnKeyFileRemoval = true
+	if err := a.SaveSettings(prefs); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForLock(a, 2*time.Second) {
+		t.Fatal("turning the setting on did not lock a vault whose key file is gone")
+	}
+}
+
+// TestUnlockClearsTheKeyFileLockReason covers putting the drive back: the
+// notice belongs to the lock that caused it, and the new session is watched
+// again from the start.
+func TestUnlockClearsTheKeyFileLockReason(t *testing.T) {
+	a := newKeyFileApp(t)
+	keyFile := copyKeyFile(t)
+	path := createWithKeyFile(t, a, keyFile)
+	data, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForLock(a, 2*time.Second) {
+		t.Fatal("the vault stayed unlocked after its key file was removed")
+	}
+
+	if err := os.WriteFile(keyFile, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Unlock(path, "master", keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LockReason != "" {
+		t.Errorf("LockReason = %q after unlocking, want empty", got.LockReason)
+	}
+	if waitForLock(a, 50*time.Millisecond) {
+		t.Fatal("the vault locked again with its key file in place")
+	}
+
+	if err := os.Remove(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForLock(a, 2*time.Second) {
+		t.Error("the second session was not watched")
+	}
+}
+
+func TestManualLockHasNoReason(t *testing.T) {
+	a := newKeyFileApp(t)
+	createWithKeyFile(t, a, copyKeyFile(t))
+
+	a.Lock()
+	if got := a.Status().LockReason; got != "" {
+		t.Errorf("LockReason = %q after Lock, want empty", got)
+	}
+}
+
+// TestChangingTheKeyFileMovesTheWatch checks that after a key file change the
+// old file can go without locking, because the vault no longer opens with
+// it, while removing the new one locks.
+func TestChangingTheKeyFileMovesTheWatch(t *testing.T) {
+	a := newKeyFileApp(t)
+	oldKey := copyKeyFile(t)
+	createWithKeyFile(t, a, oldKey)
+	newKey := copyKeyFile(t)
+
+	if err := a.ChangeCredentials("master", newKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(oldKey); err != nil {
+		t.Fatal(err)
+	}
+	if waitForLock(a, 100*time.Millisecond) {
+		t.Fatal("removing the replaced key file locked the vault")
+	}
+
+	if err := os.Remove(newKey); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForLock(a, 2*time.Second) {
+		t.Error("removing the current key file did not lock the vault")
+	}
+}
+
+func TestDroppingTheKeyFileStopsTheWatch(t *testing.T) {
+	a := newKeyFileApp(t)
+	createWithKeyFile(t, a, copyKeyFile(t))
+
+	if err := a.ChangeCredentials("master", ""); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	watching := a.keyStop != nil
+	a.mu.Unlock()
+	if watching {
+		t.Error("a vault without a key file is still being watched")
+	}
+}
+
+// TestKeyFileWatchFromAnEarlierVaultLeavesTheNewOneOpen mirrors the stale idle
+// timer case: a watch that was already past its check when another vault
+// opened must not lock that vault.
+func TestKeyFileWatchFromAnEarlierVaultLeavesTheNewOneOpen(t *testing.T) {
+	a := newKeyFileApp(t)
+	createWithKeyFile(t, a, copyKeyFile(t))
+	a.mu.Lock()
+	stale := a.keyStop
+	a.mu.Unlock()
+
+	createWithKeyFile(t, a, copyKeyFile(t))
+	a.lockForKeyFile(stale)
+
+	if !a.Status().Unlocked {
+		t.Error("a watch armed for the previous vault locked the new one")
+	}
+}
+
+func TestVaultWithoutAKeyFileIsNotWatched(t *testing.T) {
+	a := newKeyFileApp(t)
+	path := filepath.Join(t.TempDir(), "plain.kdbx")
+	if _, err := a.CreateVault(path, "master", ""); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	watching := a.keyStop != nil
+	a.mu.Unlock()
+	if watching {
+		t.Error("a vault opened without a key file is being watched")
+	}
+}
+
+func TestKeyFilePresent(t *testing.T) {
+	a := newTestApp(t, 300)
+	keyFile := copyKeyFile(t)
+	if !a.KeyFilePresent(keyFile) {
+		t.Error("KeyFilePresent = false for a file that exists")
+	}
+	if a.KeyFilePresent(filepath.Join(t.TempDir(), "missing.keyx")) {
+		t.Error("KeyFilePresent = true for a missing file")
+	}
+	if a.KeyFilePresent("") {
+		t.Error("KeyFilePresent = true for an empty path")
+	}
+}

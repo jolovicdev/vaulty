@@ -36,6 +36,15 @@ var appVersion = "0.3.0"
 // unlock screen. It is emitted for an idle lock as well as an explicit one.
 const eventLocked = "vault:locked"
 
+// lockReasonKeyFile is the Status.LockReason of a vault that locked because
+// the key file it was unlocked with could no longer be found.
+const lockReasonKeyFile = "keyFileRemoved"
+
+// keyFilePollInterval is how often an open vault checks that its key file is
+// still there. A second is short enough that pulling the drive feels like
+// locking, and a stat a second costs nothing.
+const keyFilePollInterval = time.Second
+
 // eventCloseRequested asks the frontend to put the unsaved changes question,
 // because the window was closed while the vault had unsaved work.
 const eventCloseRequested = "vault:close-requested"
@@ -54,6 +63,15 @@ type App struct {
 	idle  *time.Timer
 	clips *clipboard.Manager
 
+	// keyStop ends the watch on the open vault's key file. Each watch owns
+	// its channel, so a watch whose channel is no longer this one knows it
+	// belongs to an earlier vault or key file and must not lock.
+	keyStop chan struct{}
+	keyPoll time.Duration
+	// lockReason says why the last session ended, for the unlock screen.
+	// Unlocking clears it.
+	lockReason string
+
 	// quitting records that the user has answered the unsaved changes
 	// question, so the close that follows is not questioned again.
 	quitting bool
@@ -71,7 +89,7 @@ type App struct {
 // fatal: the app runs with defaults and says so when the settings screen
 // asks for the path.
 func NewApp() *App {
-	a := &App{clips: clipboard.New(), cached: settings.Default()}
+	a := &App{clips: clipboard.New(), cached: settings.Default(), keyPoll: keyFilePollInterval}
 	if store, err := settings.NewStore(); err == nil {
 		a.store = store
 		a.cached = store.Load()
@@ -249,17 +267,21 @@ type Status struct {
 	FormatVersion  string `json:"formatVersion"`
 	Dirty          bool   `json:"dirty"`
 	ClipboardWorks bool   `json:"clipboardWorks"`
+	// LockReason is set while locked when something other than the user or
+	// the idle timer ended the session. The only value is lockReasonKeyFile.
+	LockReason string `json:"lockReason,omitempty"`
 }
 
 // Status reports the session without touching the idle timer, so polling it
 // cannot keep the vault unlocked.
 func (a *App) Status() Status {
 	a.mu.Lock()
-	v := a.v
+	v, reason := a.v, a.lockReason
 	a.mu.Unlock()
 
 	out := Status{ClipboardWorks: clipboard.Available()}
 	if v == nil {
+		out.LockReason = reason
 		return out
 	}
 	out.Unlocked = true
@@ -279,14 +301,7 @@ func (a *App) Unlock(path, password, keyFile string) (Status, error) {
 		return Status{}, err
 	}
 
-	a.mu.Lock()
-	old := a.v
-	a.v = v
-	a.mu.Unlock()
-	if old != nil {
-		old.Close()
-	}
-
+	a.beginSession(v, keyFile)
 	a.remember(path, keyFile)
 	a.Touch()
 	return a.Status(), nil
@@ -302,17 +317,25 @@ func (a *App) CreateVault(path, password, keyFile string) (Status, error) {
 		return Status{}, err
 	}
 
+	a.beginSession(v, keyFile)
+	a.remember(path, keyFile)
+	a.Touch()
+	return a.Status(), nil
+}
+
+// beginSession makes v the open vault, watches its key file, and closes the
+// vault it replaces. The old watch stops in the same critical section that
+// swaps the vault, so it cannot lock the new one.
+func (a *App) beginSession(v *vault.Vault, keyFile string) {
 	a.mu.Lock()
 	old := a.v
 	a.v = v
+	a.lockReason = ""
+	a.watchKeyFileLocked(keyFile)
 	a.mu.Unlock()
 	if old != nil {
 		old.Close()
 	}
-
-	a.remember(path, keyFile)
-	a.Touch()
-	return a.Status(), nil
 }
 
 func (a *App) remember(path, keyFile string) {
@@ -344,6 +367,15 @@ func (a *App) ChangeCredentials(password, keyFile string) error {
 	}); err != nil {
 		return err
 	}
+
+	// The vault now opens with the new key file only, so that is the one
+	// whose removal should lock it.
+	a.mu.Lock()
+	if a.v != nil {
+		a.watchKeyFileLocked(keyFile)
+	}
+	a.mu.Unlock()
+
 	a.remember(vaultPath, keyFile)
 	return nil
 }
@@ -370,7 +402,7 @@ func (a *App) ForgetRecent(path string) error {
 // is why nothing here claims to have erased it.
 func (a *App) Lock() {
 	a.mu.Lock()
-	a.endSession()
+	a.endSession("")
 }
 
 // lockIf locks only while v is still the open vault. Stopping a timer does
@@ -382,17 +414,20 @@ func (a *App) lockIf(v *vault.Vault) {
 		a.mu.Unlock()
 		return
 	}
-	a.endSession()
+	a.endSession("")
 }
 
 // endSession is Lock's body. The caller holds a.mu; endSession releases it.
-func (a *App) endSession() {
+// reason becomes Status.LockReason until the next unlock.
+func (a *App) endSession(reason string) {
 	v := a.v
 	a.v = nil
+	a.lockReason = reason
 	if a.idle != nil {
 		a.idle.Stop()
 		a.idle = nil
 	}
+	a.stopKeyWatchLocked()
 	a.mu.Unlock()
 
 	if v != nil {
@@ -402,6 +437,78 @@ func (a *App) endSession() {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, eventLocked)
 	}
+}
+
+// KeyFilePresent reports whether a key file can be found at path, so the
+// unlock screen can ask for the drive that holds it. It reads nothing from
+// the file.
+func (a *App) KeyFilePresent(path string) bool {
+	return keyFileFound(path)
+}
+
+func keyFileFound(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// watchKeyFileLocked replaces any running key file watch with one for
+// keyFile. An empty keyFile only stops the old watch. The caller holds a.mu.
+func (a *App) watchKeyFileLocked(keyFile string) {
+	a.stopKeyWatchLocked()
+	if keyFile == "" {
+		return
+	}
+	stop := make(chan struct{})
+	a.keyStop = stop
+	go a.pollKeyFile(keyFile, a.keyPoll, stop)
+}
+
+// stopKeyWatchLocked ends the running key file watch. The caller holds a.mu.
+func (a *App) stopKeyWatchLocked() {
+	if a.keyStop != nil {
+		close(a.keyStop)
+		a.keyStop = nil
+	}
+}
+
+// pollKeyFile locks the vault once keyFile cannot be found. The derived key
+// is already in memory, so this is the app choosing to lock, the same as the
+// idle timer, rather than the vault becoming unreadable. Any stat error
+// counts as gone: a drive that answers with an I/O error is not one to keep
+// trusting.
+//
+// The setting is read on every tick rather than when the watch starts, so
+// turning it on or off applies to a vault that is already open.
+func (a *App) pollKeyFile(keyFile string, every time.Duration, stop chan struct{}) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+			if keyFileFound(keyFile) || !a.prefs().LockOnKeyFileRemoval {
+				continue
+			}
+			a.lockForKeyFile(stop)
+			return
+		}
+	}
+}
+
+// lockForKeyFile locks only while stop still belongs to the running watch.
+// A vault switch or a key file change replaces the watch, and a tick already
+// past its stat check must not lock what replaced it.
+func (a *App) lockForKeyFile(stop chan struct{}) {
+	a.mu.Lock()
+	if a.keyStop != stop {
+		a.mu.Unlock()
+		return
+	}
+	a.endSession(lockReasonKeyFile)
 }
 
 // Touch restarts the idle countdown. The frontend calls it on real input,

@@ -12,15 +12,42 @@ function shortPath(path: string): string {
   return parent ? `${parent}/${file}` : file
 }
 
+/** How often the unlock screen looks for the chosen key file, so plugging in
+ *  the drive that holds it is noticed within a second. */
+const KEY_FILE_POLL_MS = 1000
+
 function fileName(path: string): string {
   const name = path.split(/[/\\]/).pop() ?? path
   return name.replace(/\.kdbx$/i, '')
+}
+
+/** unlockMessage picks what the line under the form says. A failed unlock
+ *  wins, then a key file that cannot be found, then why the vault locked. */
+function unlockMessage(
+  error: string,
+  keyFileMissing: boolean,
+  lockedForKeyFile: boolean,
+): { text: string; tone: string } {
+  if (error) return { text: error, tone: 'text-err' }
+  if (keyFileMissing) {
+    return {
+      text: lockedForKeyFile
+        ? 'The key file was removed. Plug the drive back in.'
+        : 'Key file not found. Plug in the drive that holds it.',
+      tone: 'text-warn',
+    }
+  }
+  if (lockedForKeyFile) {
+    return { text: 'Locked because the key file was removed.', tone: 'text-text-3' }
+  }
+  return { text: '', tone: 'text-text-3' }
 }
 
 export function Unlock({
   settings,
   initialPath,
   initialCreate,
+  lockReason,
   onUnlocked,
   onSettingsChanged,
 }: {
@@ -31,6 +58,8 @@ export function Unlock({
   /** True when initialPath is where a new vault should be made. The file
    *  does not exist, so the screen has to open ready to create it. */
   initialCreate: boolean
+  /** Why the vault locked, from Status. */
+  lockReason?: Status['lockReason']
   onUnlocked: (s: Status) => void
   onSettingsChanged: () => void
 }) {
@@ -44,8 +73,15 @@ export function Unlock({
   const [creating, setCreating] = useState(initialCreate)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  // The key file path last found missing. Holding the path rather than a
+  // flag means choosing another file clears the warning without a reset.
+  const [missingKeyFile, setMissingKeyFile] = useState('')
   const passwordInput = useRef<HTMLInputElement>(null)
   const confirmInput = useRef<HTMLInputElement>(null)
+
+  const chosenKeyFile = showKeyFile ? keyFile.trim() : ''
+  const keyFileMissing = chosenKeyFile !== '' && missingKeyFile === chosenKeyFile
+  const message = unlockMessage(error, keyFileMissing, lockReason === 'keyFileRemoved')
 
   // Nothing remembered and nothing chosen yet: there is no password to ask
   // for until the user names a file.
@@ -57,6 +93,27 @@ export function Unlock({
   useEffect(() => {
     passwordInput.current?.focus()
   }, [])
+
+  // Watch for the drive that holds the key file. When it is plugged in the
+  // cursor moves to the password, so unlocking takes nothing but typing it.
+  useEffect(() => {
+    if (!chosenKeyFile) return
+    let cancelled = false
+    let wasMissing = false
+    async function check() {
+      const present = await api.keyFilePresent(chosenKeyFile).catch(() => true)
+      if (cancelled) return
+      if (wasMissing && present) passwordInput.current?.focus()
+      wasMissing = !present
+      setMissingKeyFile(present ? '' : chosenKeyFile)
+    }
+    void check()
+    const timer = window.setInterval(() => void check(), KEY_FILE_POLL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [chosenKeyFile])
 
   function choose(r: Recent) {
     setPath(r.path)
@@ -96,7 +153,7 @@ export function Unlock({
   }
 
   async function submit() {
-    if (!path.trim() || busy) return
+    if (!path.trim() || busy || keyFileMissing) return
     if (!password && !keyFile.trim()) {
       setError('Enter the master password, or choose a key file.')
       passwordInput.current?.focus()
@@ -312,13 +369,17 @@ export function Unlock({
                 field the user is about to type into again. */}
             <p
               role="alert"
-              className="min-h-[2.6em] text-base leading-relaxed text-err"
+              className={`min-h-[2.6em] text-base leading-relaxed ${message.tone}`}
             >
-              {error}
+              {message.text}
             </p>
 
             <div className="mt-1 flex items-center gap-2">
-              <Button type="submit" variant="primary" disabled={busy || !path.trim()}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || !path.trim() || keyFileMissing}
+              >
                 {creating ? 'Create vault' : 'Unlock'}
                 <ChevronRight size={14} />
               </Button>

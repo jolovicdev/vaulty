@@ -107,7 +107,7 @@ func TestSaveNeverWritesSecretFields(t *testing.T) {
 	}
 	allowed := map[string]bool{
 		"theme": true, "idleLockSeconds": true, "clipboardSeconds": true,
-		"showPasswordStrength": true, "recent": true,
+		"showPasswordStrength": true, "lockOnKeyFileRemoval": true, "recent": true,
 	}
 	for k := range raw {
 		if !allowed[k] {
@@ -131,6 +131,32 @@ func TestSaveNeverWritesSecretFields(t *testing.T) {
 		if !allowedRecent[k] {
 			t.Errorf("unexpected key %q in a recent entry", k)
 		}
+	}
+}
+
+// TestLockOnKeyFileRemovalDefaultsOn covers a settings file written before
+// the option existed: it has no such key, and the vault should still lock
+// when its key file goes. A stored false has to survive the same load.
+func TestLockOnKeyFileRemovalDefaultsOn(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"written before the option", `{"theme":"dark","idleLockSeconds":300}`, true},
+		{"turned off", `{"lockOnKeyFileRemoval":false}`, false},
+		{"turned on", `{"lockOnKeyFileRemoval":true}`, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if err := os.WriteFile(path, []byte(c.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := NewStoreAt(path).Load().LockOnKeyFileRemoval; got != c.want {
+				t.Errorf("LockOnKeyFileRemoval = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 
