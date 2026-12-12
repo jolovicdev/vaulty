@@ -39,10 +39,14 @@ type Recent struct {
 
 // Settings is the whole config file.
 type Settings struct {
-	Theme                Theme    `json:"theme"`
-	IdleLockSeconds      int      `json:"idleLockSeconds"`
-	ClipboardSeconds     int      `json:"clipboardSeconds"`
-	ShowPasswordStrength bool     `json:"showPasswordStrength"`
+	Theme                Theme `json:"theme"`
+	IdleLockSeconds      int   `json:"idleLockSeconds"`
+	ClipboardSeconds     int   `json:"clipboardSeconds"`
+	ShowPasswordStrength bool  `json:"showPasswordStrength"`
+	// LockOnKeyFileRemoval locks an open vault as soon as the key file it
+	// was unlocked with can no longer be found, such as when the USB drive
+	// holding it is pulled out.
+	LockOnKeyFileRemoval bool     `json:"lockOnKeyFileRemoval"`
 	Recent               []Recent `json:"recent"`
 }
 
@@ -53,6 +57,7 @@ func Default() Settings {
 		IdleLockSeconds:      300,
 		ClipboardSeconds:     15,
 		ShowPasswordStrength: true,
+		LockOnKeyFileRemoval: true,
 		Recent:               []Recent{},
 	}
 }
