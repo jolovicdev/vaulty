@@ -37,6 +37,8 @@ particular:
 - A vault that Vaulty corrupts, truncates, or overwrites after another
   program changed the file.
 - A lock that does not drop the database and its key material.
+- A vault that stays unlocked after the key file it was opened with is
+  removed, while locking on key file removal is turned on.
 - Any network request. Vaulty makes none; one would be a bug in itself.
 - A KDBX file Vaulty writes that KeePassXC cannot open, or the reverse,
   where the difference could cost someone access to their entries.

@@ -48,7 +48,8 @@ few letters, and `Enter` copies the password.
   before applying them
 - Clears a copied password from the clipboard after 15 seconds and keeps it
   out of Windows Clipboard History
-- Locks itself after five minutes idle
+- Locks itself after five minutes idle, and as soon as the USB drive
+  holding its key file is pulled out
 - Light and dark themes that follow the OS
 - A single portable `.exe` on Windows, no installer
 
@@ -188,6 +189,33 @@ are kept beside it, each the file as a session found it before its first save.
 If something else changed the file, a sync client or KeePassXC, Vaulty refuses
 to overwrite it and offers to reload, save a copy or merge. Locking drops the
 open database and its keys.
+
+### A key file on a USB drive
+
+A vault can need a key file as well as the master password. Put the key
+file on a USB drive and keep the vault on your disk, and the vault opens only
+with the drive plugged in and the password typed: something you have and
+something you know. Losing the drive alone, or the password alone, gives
+nobody the vault.
+
+While such a vault is open, Vaulty checks once a second that the key file is
+still there, and locks the moment it is not. Pull the drive and the vault
+locks the same way it does after an idle timeout. With the vault locked, the
+unlock screen waits for the drive and moves the cursor to the password when
+you plug it back in. Settings has a switch to turn the lock off.
+
+Two things to know:
+
+- The lock is the app choosing to lock. The key is derived once, at unlock,
+  so removing the drive does not make an open vault unreadable; it makes
+  Vaulty drop it, as the idle lock does.
+- Without the key file the vault cannot be opened at all, by Vaulty, by
+  KeePassXC or by anyone else. Keep a second copy somewhere safe, away from
+  the drive, because USB drives die.
+
+On Linux, test it with your own drive once: a drive pulled out without being
+ejected is noticed when the system unmounts it, which udisks normally does
+straight away.
 
 To report a problem, see [SECURITY.md](SECURITY.md).
 
