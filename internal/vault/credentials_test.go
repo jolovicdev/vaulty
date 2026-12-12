@@ -90,3 +90,53 @@ func TestOpenReportsArgon2idExplicitly(t *testing.T) {
 		t.Fatalf("Open(Argon2id) = %v, want ErrArgon2id", err)
 	}
 }
+
+// TestBuildLeavesTheKeyFileClosed guards against holding the key file open
+// after its key is read. On Windows an open handle stops the file being
+// deleted and the drive holding it being ejected. Linux allows both, so the
+// test also looks for the handle in /proc/self/fd where that exists.
+func TestBuildLeavesTheKeyFileClosed(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "key.keyx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, creds := range []Credentials{
+		{KeyFile: "key.keyx"},
+		{Password: "master", KeyFile: "key.keyx"},
+	} {
+		keyFile := filepath.Join(t.TempDir(), creds.KeyFile)
+		if err := os.WriteFile(keyFile, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		creds.KeyFile = keyFile
+
+		if _, err := creds.build(); err != nil {
+			t.Fatal(err)
+		}
+		if open := openHandlesTo(t, keyFile); open > 0 {
+			t.Errorf("password %q: %d handle(s) to the key file still open", creds.Password, open)
+		}
+		if err := os.Remove(keyFile); err != nil {
+			t.Errorf("password %q: removing the key file: %v", creds.Password, err)
+		}
+	}
+}
+
+// openHandlesTo counts this process's descriptors that point at path. It
+// returns 0 where /proc/self/fd does not exist.
+func openHandlesTo(t *testing.T, path string) int {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, fd := range fds {
+		target, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+		if err == nil && target == path {
+			count++
+		}
+	}
+	return count
+}
