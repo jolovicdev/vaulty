@@ -200,6 +200,9 @@ export function App() {
         setMenu(null)
         setDiskChanged(false)
         void refreshSettings()
+        // The Go side knows why it locked, and the unlock screen says so
+        // when the key file was the reason.
+        void api.status().then(setStatus, () => {})
       }),
     [refreshSettings],
   )
@@ -580,6 +583,7 @@ export function App() {
         settings={settings}
         initialPath={pending.path}
         initialCreate={pending.create}
+        lockReason={status.lockReason}
         onUnlocked={(s) => {
           setPending({ path: '', create: false })
           setStatus(s)

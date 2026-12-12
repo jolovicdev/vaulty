@@ -118,6 +118,18 @@ export function SettingsPanel({
           onChange={(checked) => void apply({ ...draft, showPasswordStrength: checked })}
         />
 
+        <div className="flex flex-col gap-[6px]">
+          <Toggle
+            label="Lock when the key file is removed"
+            checked={draft.lockOnKeyFileRemoval}
+            onChange={(checked) => void apply({ ...draft, lockOnKeyFileRemoval: checked })}
+          />
+          <p className="pl-[24px] text-sm leading-relaxed text-text-3">
+            With the key file on a USB drive, pulling the drive out locks the vault. Keep a
+            second copy of the key file somewhere safe: without it the vault cannot be opened.
+          </p>
+        </div>
+
         {!status.clipboardWorks && (
           <p className="text-base text-warn">
             No clipboard helper was found. Install wl-clipboard on Wayland, or xclip on X11, to

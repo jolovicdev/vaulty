@@ -75,6 +75,7 @@ export const api = {
   pickVaultFile: () => call<string>('PickVaultFile'),
   pickNewVaultPath: () => call<string>('PickNewVaultPath'),
   pickKeyFile: () => call<string>('PickKeyFile'),
+  keyFilePresent: (path: string) => call<boolean>('KeyFilePresent', path),
   confirm: (title: string, message: string) => call<boolean>('Confirm', title, message),
   confirmQuit: (save: boolean) => call<void>('ConfirmQuit', save),
 
